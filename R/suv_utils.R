@@ -64,3 +64,52 @@ suv_denominator <- function(inj_rad, bodyweight, bodymass_default = 70) {
                    "because both are present for all measurements.")
   )
 }
+
+#' Decay factor bringing the injected dose to the image's decay-correction time
+#'
+#' @description
+#' SUV divides an image concentration by the injected dose per unit body mass.
+#' The two must refer to the same moment. BIDS records the dose at injection
+#' (`InjectedRadioactivity`), while PET images are most often decay-corrected to
+#' the scan start (DICOM Decay Correction `START`), which for static scans is
+#' typically about an hour after injection. Dividing by the undecayed dose then
+#' understates SUV by `2^(dt / half_life)`, about 34% for F-18 and a 66 min gap.
+#'
+#' This returns the factor to multiply the dose by:
+#' `2^(-(ImageDecayCorrectionTime - InjectionStart) / RadionuclideHalfLife)`,
+#' with both times in seconds relative to `TimeZero`. It is 1 when the image is
+#' decay-corrected to the injection, and also when anything needed is missing,
+#' when the image is not decay-corrected, or when the timing is implausible
+#' (dose decay-corrected to before injection, or more than 24 h after it).
+#'
+#' @param image_decay_correction_time `ImageDecayCorrectionTime`, seconds.
+#' @param injection_start `InjectionStart`, seconds.
+#' @param half_life `RadionuclideHalfLife`, seconds.
+#' @param image_decay_corrected `ImageDecayCorrected`; `FALSE` gives 1.
+#'
+#' @return A list with `factor` (numeric) and `applied` (logical).
+#' @export
+dose_decay_factor <- function(image_decay_correction_time, injection_start,
+                              half_life, image_decay_corrected = NA) {
+  none <- list(factor = 1, applied = FALSE)
+  scalar <- function(x) {
+    if (is.null(x) || length(x) == 0) return(NA_real_)
+    suppressWarnings(as.numeric(x[[1]]))
+  }
+  t_img <- scalar(image_decay_correction_time)
+  t_inj <- scalar(injection_start)
+  hl <- scalar(half_life)
+  corrected <- if (is.null(image_decay_corrected) || length(image_decay_corrected) == 0) {
+    NA
+  } else {
+    as.logical(image_decay_corrected[[1]])
+  }
+  if (isFALSE(corrected) || is.na(t_img) || is.na(t_inj) || is.na(hl) || hl <= 0) {
+    return(none)
+  }
+  dt <- t_img - t_inj
+  if (dt < 0 || dt > 86400) {
+    return(none)
+  }
+  list(factor = 2^(-dt / hl), applied = dt > 0)
+}

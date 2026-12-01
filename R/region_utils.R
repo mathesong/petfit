@@ -1092,6 +1092,21 @@ create_petfit_combined_tacs <- function(petfit_regions_files_path, derivatives_f
       time_zero <- lookup_pet_time_zero(study_data, bids_attributes)
     }
 
+    # SUV needs the dose at the moment the image is decay-corrected to, not at
+    # injection. The timing lives in the raw _pet.json (or a _tacs.json that
+    # propagated it); without it the dose is used as recorded.
+    dose_timing <- pet_metadata[c("ImageDecayCorrectionTime", "InjectionStart",
+                                  "RadionuclideHalfLife", "ImageDecayCorrected")]
+    if (any(vapply(dose_timing[1:3], function(x) is.null(x) || all(is.na(x)), logical(1)))) {
+      raw_info <- lookup_pet_info(study_data, bids_attributes)
+      if (!is.null(raw_info)) {
+        dose_timing <- raw_info[c("ImageDecayCorrectionTime", "InjectionStart",
+                                  "RadionuclideHalfLife", "ImageDecayCorrected")]
+      }
+    }
+    dose_decay <- dose_decay_factor(dose_timing[[1]], dose_timing[[2]],
+                                    dose_timing[[3]], dose_timing[[4]])
+
     combined_results_with_bids <- combined_results %>%
       dplyr::mutate(
         sub = as.character(bids_attributes$sub),
@@ -1103,7 +1118,7 @@ create_petfit_combined_tacs <- function(petfit_regions_files_path, derivatives_f
         time_zero = as.character(time_zero),
         segmentation = segmentation_value,
         pet = as.character(bids_attributes$pet),
-        InjectedRadioactivity = as.numeric(pet_metadata$InjectedRadioactivity),
+        InjectedRadioactivity = as.numeric(pet_metadata$InjectedRadioactivity) * dose_decay$factor,
         bodyweight = as.numeric(pet_metadata$bodyweight)  # Get from _tacs.json if available
       )
     
@@ -1726,6 +1741,15 @@ extract_pet_metadata_from_tacs_json <- function(derivatives_folder, tacs_relativ
       result$TimeZero <- as.character(json_data$TimeZero)[1]
     }
 
+    # Timing needed to decay-correct the dose for SUV, when a pipeline
+    # propagated it. Otherwise it is read from the raw _pet.json.
+    for (field in c("ImageDecayCorrectionTime", "InjectionStart",
+                    "RadionuclideHalfLife", "ImageDecayCorrected")) {
+      if (field %in% names(json_data)) {
+        result[[field]] <- json_data[[field]][1]
+      }
+    }
+
     # An unlabelled dose is assumed to be MBq rather than passed through as
     # though it were already kBq, which would understate it a thousandfold.
     if (!is.na(result$InjectedRadioactivity) &&
@@ -1784,8 +1808,34 @@ extract_pet_metadata_from_tacs_json <- function(derivatives_folder, tacs_relativ
 #' @export
 lookup_pet_time_zero <- function(study_data, attributes) {
 
-  if (is.null(study_data) || nrow(study_data) == 0) {
+  pet_info <- lookup_pet_info(study_data, attributes)
+
+  if (is.null(pet_info) || length(pet_info) == 0 ||
+      !"TimeZero" %in% names(pet_info)) {
     return(NA_character_)
+  }
+
+  time_zero <- pet_info$TimeZero
+  if (length(time_zero) == 0 || is.na(time_zero[1])) {
+    return(NA_character_)
+  }
+
+  as.character(time_zero[1])
+}
+
+#' Look Up a Measurement's Raw `_pet.json` Metadata in a Parsed BIDS Study
+#'
+#' @description Match one measurement in the study that
+#'   [kinfitr::bids_parse_study()] has already collected, on whichever entities
+#'   it carries, and return its raw `_pet.json` metadata.
+#'
+#' @inheritParams lookup_pet_time_zero
+#' @return The `petinfo` list, or `NULL` when it cannot be found.
+#' @export
+lookup_pet_info <- function(study_data, attributes) {
+
+  if (is.null(study_data) || nrow(study_data) == 0) {
+    return(NULL)
   }
 
   matching <- dplyr::ungroup(study_data)
@@ -1807,23 +1857,11 @@ lookup_pet_time_zero <- function(study_data, attributes) {
                            as.character(wanted[1]), , drop = FALSE]
   }
 
-  if (nrow(matching) == 0) {
-    return(NA_character_)
+  if (nrow(matching) == 0 || !"petinfo" %in% colnames(matching)) {
+    return(NULL)
   }
 
-  pet_info <- matching$petinfo[[1]]
-
-  if (is.null(pet_info) || length(pet_info) == 0 ||
-      !"TimeZero" %in% names(pet_info)) {
-    return(NA_character_)
-  }
-
-  time_zero <- pet_info$TimeZero
-  if (length(time_zero) == 0 || is.na(time_zero[1])) {
-    return(NA_character_)
-  }
-
-  as.character(time_zero[1])
+  matching$petinfo[[1]]
 }
 
 #' Extract PET Metadata from BIDS Directory using kinfitr
